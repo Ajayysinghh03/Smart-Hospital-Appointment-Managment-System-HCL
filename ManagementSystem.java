@@ -1,5 +1,12 @@
 import java.util.*;
 import java.util.stream.Collectors;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Comparator;
 
 public class ManagementSystem {
 
@@ -95,4 +102,229 @@ public class ManagementSystem {
                 .findFirst();
 
     }
+
+    public BookingResult bookAppointment(
+            int patientId,
+            int doctorId,
+            String dateInput,
+            String timeInput) {
+
+        // Step 1: Find patient
+        Optional<Patient> patientOpt = findPatientById(patientId);
+
+        if (patientOpt.isEmpty()) {
+            return new BookingResult.Failure("Invalid Patient ID!");
+        }
+
+        // Step 2: Find doctor
+        Optional<Doctor> doctorOpt = findDoctorById(doctorId);
+
+        if (doctorOpt.isEmpty()) {
+            return new BookingResult.Failure("Invalid Doctor ID!");
+        }
+
+        // Step 3: Validate input strings
+        if (dateInput == null || dateInput.isBlank()
+                || timeInput == null || timeInput.isBlank()) {
+
+            return new BookingResult.Failure(
+                    "Date and time cannot be blank!"
+            );
+        }
+
+        LocalDate date;
+        LocalTime time;
+
+        // Step 4: Parse date
+        try {
+            date = LocalDate.parse(dateInput.strip());
+        } catch (DateTimeParseException e) {
+            return new BookingResult.Failure(
+                    "Invalid date! Use yyyy-MM-dd format."
+            );
+        }
+
+        // Step 5: Parse time
+        try {
+            time = LocalTime.parse(timeInput.strip());
+        } catch (DateTimeParseException e) {
+            return new BookingResult.Failure(
+                    "Invalid time! Use HH:mm format."
+            );
+        }
+
+        // Step 6: Prevent past-date bookings
+        if (date.isBefore(LocalDate.now())) {
+            return new BookingResult.Failure(
+                    "Cannot book an appointment in the past!"
+            );
+        }
+
+        Doctor doctor = doctorOpt.get();
+        Patient patient = patientOpt.get();
+
+        // Step 7: Check duplicate booking
+        boolean alreadyBooked = appointments.stream()
+                .anyMatch(a ->
+                        a.doctor().id() == doctorId
+                                && a.appointmentDate().equals(date)
+                                && a.appointmentTime().equals(time)
+                                && a.status() == AppointmentStatus.BOOKED
+                );
+
+        if (alreadyBooked) {
+            return new BookingResult.Failure(
+                    "Doctor already has an appointment at this date and time!"
+            );
+        }
+
+        // Step 8: Create appointment
+        Appointment appointment = new Appointment(
+                nextAppointmentId++,
+                patient,
+                doctor,
+                date,
+                time,
+                doctor.fee(),
+                AppointmentStatus.BOOKED
+        );
+
+        appointments.add(appointment);
+
+        return new BookingResult.Success(appointment);
+    }
+
+    public void printBookingResult(BookingResult result) {
+
+        // Pattern matching using instanceof
+        if (result instanceof BookingResult.Success success) {
+
+            System.out.println("\n========== CONFIRMATION ==========");
+
+            printAppointment(success.appointment());
+
+            System.out.println("Appointment booked successfully!");
+
+        } else if (result instanceof BookingResult.Failure failure) {
+
+            System.out.println("\nBooking Failed: " + failure.message());
+
+        }
+    }
+
+    private void printAppointment(Appointment a) {
+
+        String status = switch (a.status()) {
+            case BOOKED -> "BOOKED";
+            case CANCELLED -> "CANCELLED";
+        };
+
+        DateTimeFormatter dateFormat =
+                DateTimeFormatter.ofPattern("dd-MM-yyyy");
+
+        DateTimeFormatter timeFormat =
+                DateTimeFormatter.ofPattern("hh:mm a", Locale.ENGLISH);
+
+        System.out.println("------------------------------------");
+
+        System.out.println("Appointment ID  : " + a.appointmentId());
+
+        System.out.println("Patient Name    : " + a.patient().name());
+
+        System.out.println("Doctor Name     : " + a.doctor().name());
+
+        System.out.println("Appointment Date: " +
+                a.appointmentDate().format(dateFormat));
+
+        System.out.println("Appointment Time: " +
+                a.appointmentTime().format(timeFormat));
+
+        System.out.println("Consultation Fee: Rs." + a.fee());
+
+        System.out.println("Status          : " + status);
+
+        System.out.println("------------------------------------");
+    }
+
+    public void displayAppointments() {
+
+        if (appointments.isEmpty()) {
+            System.out.println("No appointments available!");
+            return;
+        }
+
+        System.out.println("\n========== ALL APPOINTMENTS ==========");
+
+        appointments.stream()
+                .sorted(Comparator.comparingInt(Appointment::appointmentId))
+                .forEach(this::printAppointment);
+    }
+
+
+    public Optional<Appointment> findAppointmentById(int id) {
+
+        return appointments.stream()
+                .filter(a -> a.appointmentId() == id)
+                .findFirst();
+    }
+
+    public void searchAppointmentById(int id) {
+
+        Optional<Appointment> result = findAppointmentById(id);
+
+        result.ifPresentOrElse(
+                this::printAppointment,
+                () -> System.out.println("Appointment not found!")
+        );
+    }
+
+    public void cancelAppointment(int appointmentId) {
+
+        for (int i = 0; i < appointments.size(); i++) {
+
+            Appointment current = appointments.get(i);
+
+            if (current.appointmentId() == appointmentId) {
+
+                if (current.status() == AppointmentStatus.CANCELLED) {
+                    System.out.println("Appointment is already cancelled!");
+                    return;
+                }
+
+                Appointment updated =
+                        current.withStatus(AppointmentStatus.CANCELLED);
+
+                appointments.set(i, updated);
+
+                System.out.println("Appointment cancelled successfully!");
+                return;
+            }
+        }
+
+        System.out.println("Appointment ID not found!");
+    }
+
+    public void displayTodaysAppointments() {
+
+        LocalDate today = LocalDate.now();
+
+        List<Appointment> todaysAppointments = appointments.stream()
+                .filter(a -> a.appointmentDate().equals(today))
+                .filter(a -> a.status() == AppointmentStatus.BOOKED)
+                .sorted(Comparator.comparing(Appointment::appointmentTime))
+                .toList();
+
+        if (todaysAppointments.isEmpty()) {
+            System.out.println("No appointments scheduled for today!");
+            return;
+        }
+
+        System.out.println("\n========== TODAY'S APPOINTMENTS ==========");
+
+        todaysAppointments.forEach(this::printAppointment);
+    }
+
+    
+
+
 }
