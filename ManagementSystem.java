@@ -7,6 +7,13 @@ import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Comparator;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public class ManagementSystem {
 
@@ -322,6 +329,210 @@ public class ManagementSystem {
         System.out.println("\n========== TODAY'S APPOINTMENTS ==========");
 
         todaysAppointments.forEach(this::printAppointment);
+    }
+
+    private record AppointmentStatistics(
+            long totalAppointments,
+            long bookedAppointments,
+            long cancelledAppointments,
+            Map<Doctor, Long> doctorWiseCounts,
+            Optional<Map.Entry<Doctor, Long>> highestDoctor
+    ) {}
+
+    private AppointmentStatistics calculateStatistics(
+            List<Appointment> data) {
+
+        // Total appointments
+        long total = data.size();
+
+        // Count booked appointments
+        long booked = data.stream()
+                .filter(a -> a.status() == AppointmentStatus.BOOKED)
+                .count();
+
+        // Count cancelled appointments
+        long cancelled = data.stream()
+                .filter(a -> a.status() == AppointmentStatus.CANCELLED)
+                .count();
+
+        // Group appointments by doctor
+        Map<Doctor, Long> grouped = data.stream()
+                .collect(Collectors.groupingBy(
+                        Appointment::doctor,
+                        Collectors.counting()
+                ));
+
+        // Include doctors with zero appointments too
+        Map<Doctor, Long> doctorCounts = new LinkedHashMap<>();
+
+        for (Doctor doctor : doctors) {
+            doctorCounts.put(
+                    doctor,
+                    grouped.getOrDefault(doctor, 0L)
+            );
+        }
+
+        // Find doctor having maximum appointments
+        Optional<Map.Entry<Doctor, Long>> highest =
+                doctorCounts.entrySet()
+                        .stream()
+                        .filter(entry -> entry.getValue() > 0)
+                        .max(Map.Entry.comparingByValue());
+
+        return new AppointmentStatistics(
+                total,
+                booked,
+                cancelled,
+                Collections.unmodifiableMap(doctorCounts),
+                highest
+        );
+    }
+
+    private long calculateRevenue(List<Appointment> data) {
+
+        return data.stream()
+                .filter(a -> a.status() == AppointmentStatus.BOOKED)
+                .mapToLong(Appointment::fee)
+                .sum();
+
+    }
+
+    private String formatReport(
+            AppointmentStatistics stats,
+            String revenueLine) {
+
+        String doctorDetails = stats.doctorWiseCounts()
+                .entrySet()
+                .stream()
+                .map(entry ->
+                        String.format(
+                                "%-20s : %d",
+                                entry.getKey().name(),
+                                entry.getValue()
+                        )
+                )
+                .collect(Collectors.joining("\n"));
+
+        String highestDoctor = stats.highestDoctor()
+                .map(entry ->
+                        entry.getKey().name() + " (" + entry.getValue() + ")"
+                )
+                .orElse("No appointments yet");
+
+        return """
+            ====================================
+                  HOSPITAL REPORT
+            ====================================
+            Total Appointments   : %d
+            Booked Appointments  : %d
+            Cancelled Appointments: %d
+            %s
+
+            Doctor Wise Appointments:
+            %s
+
+            Highest Appointments : %s
+
+            Report Generated Successfully!
+            ====================================
+            """.formatted(
+                stats.totalAppointments(),
+                stats.bookedAppointments(),
+                stats.cancelledAppointments(),
+                revenueLine,
+                doctorDetails.isBlank() ? "No appointments yet" : doctorDetails,
+                highestDoctor
+        ).stripTrailing();
+    }
+
+    public void generateHospitalReport() {
+
+        // Create a stable snapshot of appointments
+        var snapshot = List.copyOf(appointments);
+
+        var stats = calculateStatistics(snapshot);
+
+        long revenue = calculateRevenue(snapshot);
+
+        String revenueLine = String.format(
+                "%-23s: Rs.%d",
+                "Total Revenue",
+                revenue
+        );
+
+        System.out.println(formatReport(stats, revenueLine));
+    }
+
+    public void generateAsyncReport() {
+
+        System.out.println("Generating report asynchronously...");
+
+        // Capture a consistent snapshot for both tasks
+        var snapshot = List.copyOf(appointments);
+
+        // Create a thread pool with two threads
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
+        try {
+
+            // TASK 1: Calculate appointment statistics
+            Callable<AppointmentStatistics> statisticsTask =
+                    () -> calculateStatistics(snapshot);
+
+            // Submit Callable to ExecutorService
+            Future<AppointmentStatistics> statisticsFuture =
+                    executor.submit(statisticsTask);
+
+
+            // TASK 2: Calculate revenue asynchronously
+            CompletableFuture<String> revenueFuture =
+                    CompletableFuture
+                            .supplyAsync(
+                                    () -> calculateRevenue(snapshot),
+                                    executor
+                            )
+                            .thenApply(revenue ->
+                                    String.format(
+                                            "%-23s: Rs.%d",
+                                            "Total Revenue",
+                                            revenue
+                                    )
+                            );
+
+
+            // Get the result of the first asynchronous task
+            AppointmentStatistics stats = statisticsFuture.get();
+
+
+            // Combine both results and print the final report
+            CompletableFuture<Void> reportFuture =
+                    revenueFuture
+                            .thenApply(revenueLine ->
+                                    formatReport(stats, revenueLine)
+                            )
+                            .thenAccept(System.out::println);
+
+            // Wait until the report is generated
+            reportFuture.join();
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            System.out.println("Report generation interrupted!");
+
+        } catch (ExecutionException | CompletionException e) {
+
+            System.out.println(
+                    "Error generating report: " + e.getMessage()
+            );
+
+        } finally {
+
+            executor.shutdown();
+
+        }
     }
 
 
