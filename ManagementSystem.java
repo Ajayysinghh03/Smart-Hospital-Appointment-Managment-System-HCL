@@ -324,7 +324,7 @@ public class ManagementSystem {
         todaysAppointments.forEach(this::printAppointment);
     }
 
-    
+
 
 
 }
